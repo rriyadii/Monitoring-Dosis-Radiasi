@@ -1,0 +1,256 @@
+<!doctype html>
+<html lang="id">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Pemantauan Dosis Radiasi</title>
+
+  <!-- Library Chart.js & jsPDF -->
+  <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
+
+  <style>
+    :root{
+      --bg: #FFFFFF;
+      --accent: #00B8D4;
+      --accent-dark: #006D77;
+      --text: #111111;
+      --muted: #555555;
+      --card-shadow: 0 6px 18px rgba(0,0,0,0.08);
+      --radius: 12px;
+    }
+    *{box-sizing:border-box;font-family:Inter,system-ui,"Segoe UI",Roboto,"Helvetica Neue",Arial;}
+    body{margin:0;background:var(--bg);color:var(--text);padding:18px;}
+    header{display:flex;align-items:center;justify-content:space-between;padding:12px 18px;}
+    .app-title{font-weight:700;color:var(--accent-dark);font-size:18px}
+    .container{display:grid;grid-template-columns:320px 1fr 420px;gap:18px;margin-top:18px}
+    .card{background:white;border-radius:var(--radius);box-shadow:var(--card-shadow);padding:18px;}
+    .big-number{font-size:32px;font-weight:800;color:var(--accent-dark)}
+    .small-label{font-size:13px;color:var(--muted);margin-bottom:8px}
+    .status-pill{padding:12px;border-radius:10px;color:white;text-align:center;font-weight:700;}
+    .filters{display:flex;gap:8px;margin-top:12px}
+    .btn{border:none;padding:10px 14px;border-radius:8px;cursor:pointer;background:#f3f6f8;color:var(--text);}
+    .btn.active{background:linear-gradient(90deg,var(--accent) 0%, #B2EBF2 100%);color:white}
+    .chart-container{height:260px;padding:6px}
+    table{width:100%;border-collapse:collapse;font-size:13px}
+    table th, table td{padding:8px;border-bottom:1px solid #eee;text-align:left}
+    .table-scroll{max-height:320px;overflow-y:auto;display:block;}
+    .table-scroll::-webkit-scrollbar{width:6px;}
+    .table-scroll::-webkit-scrollbar-thumb{background:#ccc;border-radius:6px;}
+    .export-btn{background:var(--accent-dark);color:white;padding:10px 14px;border-radius:10px;border:none;cursor:pointer}
+    .foot-actions{margin-top:12px;display:flex;gap:8px}
+    @media (max-width:1100px){.container{grid-template-columns:1fr;}.chart-container{height:220px}}
+  </style>
+</head>
+<body>
+
+  <header>
+    <div class="app-title">Dasbor Pemantauan Dosis Radiasi</div>
+    <button id="logoutBtn" class="btn">Keluar</button>
+  </header>
+
+  <div class="container">
+    <!-- Kiri -->
+    <div>
+      <div class="card">
+        <div class="small-label">Dosis Saat Ini</div>
+        <div class="big-number" id="currentDose">0 µSv/jam</div>
+      </div>
+
+      <div class="card" style="margin-top:12px;">
+        <div class="small-label">Total Akumulasi Dosis</div>
+        <div class="big-number" id="totalDose">0 µSv</div>
+      </div>
+
+      <div class="card" style="margin-top:12px;">
+        <div class="small-label">Status</div>
+        <div id="statusCard" class="status-pill" style="background:linear-gradient(90deg,var(--accent), #4DD0E1)">AMAN</div>
+      </div>
+
+      <div style="margin-top:12px" class="small-label">Filter Waktu</div>
+      <div class="filters">
+        <button class="btn" data-filter="day">Harian</button>
+        <button class="btn active" data-filter="week">Mingguan</button>
+        <button class="btn" data-filter="month">Bulanan</button>
+        <button class="btn" data-filter="year">Tahunan</button>
+      </div>
+
+      <div class="foot-actions">
+        <button class="export-btn" id="exportPdfBtn">Ekspor PDF</button>
+      </div>
+    </div>
+
+    <!-- Tengah -->
+    <div>
+      <div class="card">
+        <div style="display:flex;justify-content:space-between;align-items:center">
+          <div>
+            <div style="font-weight:800;color:var(--accent-dark);font-size:16px" id="chartTitle">GRAFIK DOSIS MINGGUAN</div>
+            <div style="font-size:12px;color:var(--muted)">Data Realtime dari Spreadsheet</div>
+          </div>
+        </div>
+        <div class="chart-container">
+          <canvas id="areaChart"></canvas>
+        </div>
+      </div>
+    </div>
+
+    <!-- Kanan -->
+    <div>
+      <div class="card">
+        <div style="font-weight:700;color:var(--accent-dark)">DATA AKTIVITAS</div>
+        <div class="table-scroll" style="margin-top:12px">
+          <table id="recentTable">
+            <thead><tr><th>No.</th><th>Tanggal</th><th>Waktu</th><th>Nilai Paparan</th></tr></thead>
+            <tbody></tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    // GANTI URL DI BAWAH INI DENGAN URL APPS SCRIPT MILIKMU
+    const SCRIPT_URL = "https://script.google.com/macros/s/AKfycbxJY7JNPSFW5o7GIyDcyEjY60eUZz13aH0iiCfaSxlH7LXIg_-60wrr_bMgjHvww0sfPQ/exec";
+
+    const totalDoseEl = document.getElementById('totalDose');
+    const currentDoseEl = document.getElementById('currentDose');
+    const statusCardEl = document.getElementById('statusCard');
+    const recentTableBody = document.querySelector('#recentTable tbody');
+    const chartTitle = document.getElementById('chartTitle');
+
+    let allReadings = [];
+    let totalDose = 0;
+    let currentFilter = "week";
+
+    const ctx = document.getElementById('areaChart').getContext('2d');
+    const areaChart = new Chart(ctx, {
+      type: 'line',
+      data: {
+        labels: [],
+        datasets: [{
+          label: 'Dosis (µSv)',
+          data: [],
+          fill: true,
+          tension: 0.3,
+          backgroundColor: 'rgba(0,184,212,0.25)',
+          borderColor: 'rgba(0,109,119,0.9)',
+          pointBackgroundColor: 'white',
+          pointBorderColor: 'rgba(0,109,119,0.9)',
+          pointRadius: 4
+        }]
+      },
+      options: {
+        plugins: { legend: { display: false } },
+        scales: { y: { beginAtZero: true } },
+        responsive: true,
+        maintainAspectRatio: false
+      }
+    });
+
+    // 🔹 Ambil data dari Google Apps Script
+    async function fetchData() {
+      try {
+        const res = await fetch(SCRIPT_URL);
+        const data = await res.json();
+        allReadings = data.map(row => ({
+          timestamp: new Date(row.timestamp),
+          dose: parseFloat(row.dosis),
+          total: parseFloat(row.total),
+          status: row.status
+        }));
+        updateView();
+      } catch (err) {
+        console.error("Gagal mengambil data:", err);
+      }
+    }
+
+    // 🔹 Update tampilan (chart, tabel, status)
+    function updateView(filter = currentFilter) {
+      if (!allReadings.length) return;
+
+      const now = new Date();
+      let filtered = allReadings.filter(r => {
+        const t = new Date(r.timestamp);
+        if (filter === "day") return (now - t) < 24*60*60*1000;
+        if (filter === "week") return (now - t) < 7*24*60*60*1000;
+        if (filter === "month") return (now - t) < 30*24*60*60*1000;
+        if (filter === "year") return (now - t) < 365*24*60*60*1000;
+      });
+
+      // Update tabel
+      recentTableBody.innerHTML = "";
+      filtered.slice().reverse().forEach((r, i) => {
+        const ts = new Date(r.timestamp);
+        const tr = document.createElement("tr");
+        tr.innerHTML = `
+          <td>${i + 1}</td>
+          <td>${ts.toLocaleDateString('id-ID')}</td>
+          <td>${ts.toLocaleTimeString('id-ID')}</td>
+          <td>${r.dose.toFixed(3)} µSv/h</td>`;
+        recentTableBody.appendChild(tr);
+      });
+
+      // Update chart
+      const labels = filtered.map(r => new Date(r.timestamp).toLocaleTimeString('id-ID', {hour:'2-digit', minute:'2-digit'}));
+      const data = filtered.map(r => r.dose);
+      areaChart.data.labels = labels;
+      areaChart.data.datasets[0].data = data;
+      areaChart.update();
+
+      // Update total & status
+      const last = filtered[filtered.length - 1];
+      if (last) {
+        currentDoseEl.textContent = last.dose.toFixed(3) + " µSv/jam";
+        totalDoseEl.textContent = last.total.toFixed(3) + " µSv";
+        const st = last.status.toUpperCase();
+        statusCardEl.textContent = st;
+        if (st === "AMAN") statusCardEl.style.background = "linear-gradient(90deg,#00B8D4,#4DD0E1)";
+        else if (st === "WASPADA") statusCardEl.style.background = "linear-gradient(90deg,#f4c469,#f08e1a)";
+        else statusCardEl.style.background = "linear-gradient(90deg,#ff6f6f,#ff3b3b)";
+      }
+
+      chartTitle.textContent = "GRAFIK DOSIS " + (filter==="day"?"HARIAN":filter==="week"?"MINGGUAN":filter==="month"?"BULANAN":"TAHUNAN");
+    }
+
+    // 🔹 Filter tombol
+    document.querySelectorAll(".btn[data-filter]").forEach(btn=>{
+      btn.addEventListener("click", ()=>{
+        document.querySelectorAll(".btn[data-filter]").forEach(b=>b.classList.remove("active"));
+        btn.classList.add("active");
+        currentFilter = btn.dataset.filter;
+        updateView();
+      });
+    });
+
+    // 🔹 Ekspor PDF
+    document.getElementById('exportPdfBtn').addEventListener('click', () => {
+      const { jsPDF } = window.jspdf;
+      const doc = new jsPDF();
+      doc.setFontSize(14);
+      doc.text("Laporan Dosis Radiasi", 14, 20);
+      doc.setFontSize(10);
+      doc.text(`Tanggal: ${new Date().toLocaleDateString('id-ID')} | Waktu: ${new Date().toLocaleTimeString('id-ID')}`, 14, 27);
+      doc.line(14, 30, 196, 30);
+      let y = 38;
+      Array.from(recentTableBody.children).forEach((tr, i) => {
+        const cells = tr.querySelectorAll('td');
+        if (y > 280) { doc.addPage(); y = 20; }
+        doc.text(cells[0].textContent, 14, y);
+        doc.text(cells[1].textContent, 28, y);
+        doc.text(cells[2].textContent, 70, y);
+        doc.text(cells[3].textContent, 120, y);
+        y += 6;
+      });
+      doc.save('laporan_dosis_radiasi.pdf');
+    });
+
+    // 🔹 Logout button
+    document.getElementById('logoutBtn').addEventListener('click',()=>alert('Anda telah keluar.'));
+
+    // Jalankan pertama kali
+    fetchData();
+    setInterval(fetchData, 10000); // update tiap 10 detik
+  </script>
+</body>
+</html>
